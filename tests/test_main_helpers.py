@@ -283,10 +283,10 @@ def members(tmp_path, monkeypatch, main_mod):
     return main_mod
 
 
-def test_members_record_and_get(members):
+async def test_members_record_and_get(members):
     ev = FakeEvent(group_id="g1", user_id="u1",
                    raw={"d": {"author": {"username": "nick", "member_role": "admin"}}})
-    members._members_record(ev)
+    await members._members_record(ev)
     rec = members._members_get("g1", "u1")
     assert rec["username"] == "nick"
     assert rec["member_role"] == "admin"
@@ -294,25 +294,32 @@ def test_members_record_and_get(members):
     assert "first_seen" in rec and "last_seen" in rec
 
 
-def test_members_record_bot_role(members):
+async def test_members_record_bot_role(members):
     ev = FakeEvent(group_id="g1", user_id="", raw={}, bot_member_role="owner")
-    members._members_record(ev)
+    await members._members_record(ev)
     assert members._members_get("g1", "__bot__")["member_role"] == "owner"
 
 
-def test_members_record_ignores_non_group(members):
-    members._members_record(FakeEvent(group_id="", user_id="u1"))
+async def test_members_record_ignores_non_group(members):
+    await members._members_record(FakeEvent(group_id="", user_id="u1"))
     assert members._members_cache == {}
 
 
-def test_members_save_and_load_roundtrip(members):
+async def test_members_save_and_load_roundtrip(members):
     ev = FakeEvent(group_id="g1", user_id="u1",
                    raw={"d": {"author": {"username": "n"}}})
-    members._members_record(ev)
+    await members._members_record(ev)
     members._members_save(force=True)
     members._members_cache.clear()
     members._members_load()
     assert members._members_get("g1", "u1")["username"] == "n"
+
+
+async def test_role_change_invalidates_cached_admin(members, monkeypatch):
+    monkeypatch.setattr(members, "_BOT_ROLE_CACHE", {("a", "g1"): ("admin", float("inf"))})
+    await members.ck_bot_role_change(FakeEvent(group_id="g1", appid="a", bot_member_role="member"), None)
+    ev = FakeEvent(group_id="g1", appid="a", is_group=True)
+    assert await members._bot_role(ev, cache_only=True) == "member"
 
 
 def test_members_get_missing_returns_none(members):
@@ -663,3 +670,29 @@ async def test_send_ark_invalid_type_replies_error(main_mod):
     ev = FakeEvent()
     await main_mod._send_ark(ev, "abc|x")
     assert "ark 类型无效" in ev.replies[0][1]
+
+
+@pytest.mark.parametrize("kind", ["chatglm", "xingye", "nature", "ukaka"])
+async def test_removed_hosting_fails_before_loading_image(main_mod, monkeypatch, kind):
+    monkeypatch.setattr(main_mod, "_get_module", lambda name: object())
+    monkeypatch.setattr(main_mod, "_load_image_arg", lambda _: pytest.fail("无需读取图片"))
+    upload = main_mod._media_actions(object())["上传图床"]
+    with pytest.raises(main_mod.CKError, match=kind):
+        await upload(f"{kind} example.png")
+
+
+async def test_upload_any_passes_current_sender(main_mod, monkeypatch):
+    sender = types.SimpleNamespace(_token_mgr=object())
+
+    async def upload_any(data, filename, *, token_manager, sender):
+        assert data == b"png" and filename == "ck.png"
+        assert token_manager is sender._token_mgr
+        return "https://example.org/ck.png"
+
+    async def load(_):
+        return b"png"
+
+    monkeypatch.setattr(main_mod, "_get_module", lambda name: types.SimpleNamespace(upload_any=upload_any))
+    monkeypatch.setattr(main_mod, "_load_image_arg", load)
+    upload = main_mod._media_actions(sender)["上传图床"]
+    assert await upload("any example.png") == "https://example.org/ck.png"

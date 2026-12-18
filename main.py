@@ -4,6 +4,7 @@
 
 import hashlib
 import html
+import inspect
 import sys
 import time
 import json
@@ -108,6 +109,7 @@ async def _members_record(event) -> None:
             _members_dirty = True
         bot_role = getattr(event, "bot_member_role", "") or ""
         if bot_role:
+            _BOT_ROLE_CACHE.pop((event.appid, gid), None)
             grp = _members_cache.setdefault(gid, {})
             if grp.get("__bot__", {}).get("member_role") != bot_role:
                 grp["__bot__"] = {"member_role": bot_role, "last_seen": int(time.time())}
@@ -125,6 +127,12 @@ def _members_get(gid: str, uid: str):
 
 
 _members_load()
+
+
+@handler(r"", name="词库机器人角色同步", event_types=["GROUP_MEMBER_ROLE_CHANGE"])
+async def ck_bot_role_change(event, match):
+    if event.group_id and event.bot_member_role in ("admin", "owner", "member"):
+        await _members_record(event)
 
 
 async def _bot_role(event, cache_only: bool = False) -> str:
@@ -518,7 +526,9 @@ def build_ctx(event, bot_role: str = "") -> Ctx:
     async def refresh_group(rest):
         if not event.group_id:
             raise CKError("$群资料刷新$ 仅群聊场景可用")
-        result = await event.sender.refresh_group_info(event.group_id)
+        refresh = event.sender.refresh_group_info
+        options = {"allow_left": True} if "allow_left" in inspect.signature(refresh).parameters else {}
+        result = await refresh(event.group_id, **options)
         return json.dumps(result or {}, ensure_ascii=False)
 
     actions = {
@@ -750,7 +760,8 @@ async def _redis_incr_action(rest: str) -> str:
     return str(value)
 
 
-_HOSTING_TYPES = ("qq", "cos", "bilibili", "chatglm", "ukaka", "xingye", "nature")
+_HOSTING_TYPES = ("qq", "cos", "bilibili", "any")
+_LEGACY_HOSTING_TYPES = ("chatglm", "ukaka", "xingye", "nature")
 
 
 async def _load_image_arg(image: str) -> bytes:
@@ -1165,25 +1176,23 @@ def _media_actions(sender, *, canvas: dict | None = None) -> dict:
             raise CKError("$上传图床$ 格式：$上传图床 [类型] 图片URL或本地路径$，类型："
                           + "/".join(_HOSTING_TYPES))
         kind = "qq"
-        if args[0].lower() in _HOSTING_TYPES:
+        if args[0].lower() in _HOSTING_TYPES + _LEGACY_HOSTING_TYPES:
             kind = args.pop(0).lower()
         if not args:
             raise CKError("$上传图床$ 缺少图片URL或本地路径")
+        method = {"qq": "upload_qq", "cos": "upload_cos_url"}.get(kind, f"upload_{kind}")
+        upload = getattr(hosting, method, None)
+        if not callable(upload):
+            raise CKError(f"$上传图床$ 当前框架不支持 {kind}，请改用 " + "/".join(_HOSTING_TYPES))
         data = await _load_image_arg(args[0])
         if kind == "qq":
-            result = await hosting.upload_qq(data, token_manager=sender._token_mgr)
+            result = await upload(data, token_manager=sender._token_mgr)
         elif kind == "cos":
-            result = await hosting.upload_cos_url(data, "ck.png")
-        elif kind == "bilibili":
-            result = await hosting.upload_bilibili(data)
-        elif kind == "chatglm":
-            result = await hosting.upload_chatglm(data)
-        elif kind == "ukaka":
-            result = await hosting.upload_ukaka(data)
-        elif kind == "xingye":
-            result = await hosting.upload_xingye(data)
+            result = await upload(data, "ck.png")
+        elif kind == "any":
+            result = await upload(data, "ck.png", token_manager=sender._token_mgr, sender=sender)
         else:
-            result = await hosting.upload_nature(data)
+            result = await upload(data)
         if isinstance(result, tuple):
             raise CKError(f"$上传图床$ {kind} 上传失败: {result[1]}")
         if not result:
