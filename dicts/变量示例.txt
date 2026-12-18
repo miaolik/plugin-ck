@@ -454,7 +454,7 @@ $模块状态$\n
 ＄MySQL执行 UPDATE 表 SET x=1＄ → 影响行数\n
 ＄Redis写 键 秒=60 值＄　＄Redis读 键 默认值＄　＄Redis删 键＄\n
 ＄Redis自增 签到:%ID%＄ → 自增计数（负数为自减）\n
-＄上传图床 qq 图片URL或本地路径＄ → 外链（类型 qq/cos/bilibili/chatglm/ukaka/xingye/nature）\n
+＄上传图床 qq 图片URL或本地路径＄ → 外链（类型 qq/cos/bilibili/any）\n
 ＄图床状态＄ → 各图床可用状态 JSON\n
 OneBot 适配器在框架层转发消息，词库回复自动同步，无需额外配置
 
